@@ -673,6 +673,16 @@ function pickPrincipal(cands) {
   passing.sort((a, b) => b.blended - a.blended || a.odds - b.odds);
   return passing[0];
 }
+// Rama vizuala: alarmele se confundau intre ele in chat (cerere utilizator).
+// Alarma = linie simpla groasa, bilanturile = linie dubla, ca sa se deosebeasca
+// dintr-o privire. Latime fixa ~21 caractere: nu depinde de text, nu se rupe
+// pe telefon. Mesajele sunt text simplu (fara parse_mode), deci niciun escape.
+const FRAME_ALERT_TOP = "┏" + "━".repeat(20);
+const FRAME_ALERT_BOT = "┗" + "━".repeat(20);
+const FRAME_REPORT_TOP = "╔" + "═".repeat(20);
+const FRAME_REPORT_BOT = "╚" + "═".repeat(20);
+function frameAlert(text) { return FRAME_ALERT_TOP + "\n" + text + "\n" + FRAME_ALERT_BOT; }
+function frameReport(text) { return FRAME_REPORT_TOP + "\n" + text + "\n" + FRAME_REPORT_BOT; }
 function alertText(m, c, st, nowMs) {
   const scoreTxt = m.sport === "cricket" && st && st.cur
     ? st.cur.runs + "/" + st.cur.wkts + " (" + (st.cur.balls / 6).toFixed(1) + " overs)"
@@ -680,7 +690,7 @@ function alertText(m, c, st, nowMs) {
     : st && st.setsH !== undefined ? "seturi " + st.setsH + "-" + st.setsA + ", game-uri " + st.gamesH + "-" + st.gamesA : "";
   const whenTxt = m.sport === "football" && st ? "min " + st.minute
     : m.sport === "basketball" && st ? (st.txt || "perioada " + st.period) : "";
-  return [
+  return frameAlert([
     SPORT_ICON[m.sport] + " " + m.home + " – " + m.away,
     (m.competition ? m.competition + " · " : "") + [whenTxt, scoreTxt].filter(Boolean).join(" · "),
     "",
@@ -690,7 +700,7 @@ function alertText(m, c, st, nowMs) {
       "%, piata " + Math.round((c.implied ?? 1 / c.odds) * 100) + "%)",
     "🧭 De ce: " + c.reason,
     "🕐 Alerta: " + fmtTimeRO(nowMs) + " RO · exercitiu pe hartie, fara promisiune de profit",
-  ].join("\n");
+  ].join("\n"));
 }
 
 // ---------- Telegram ----------
@@ -824,7 +834,7 @@ function reportText(log, dayRO) {
   }
   const pending = log.filter((e) => !e.result).length;
   lines.push("", "In asteptare decontare: " + pending + ". Esantion mic = fara concluzii, doar masurare.");
-  return lines.join("\n");
+  return frameReport(lines.join("\n"));
 }
 
 // ---------- bilant la fiecare 10 alarme ----------
@@ -871,7 +881,7 @@ function blockReportText(st, due) {
   lines.push("Cumulat (1–" + due.end + "): " + cum.wins + "/" + cum.n + " câștigate, profit flat " +
     fmt(cum.profit, 2) + " u, ROI " + fmt(cum.roi, 1) + "%");
   lines.push("Eșantion mic = fără concluzii, doar măsurare. Fără promisiune de profit.");
-  return lines.join("\n");
+  return frameReport(lines.join("\n"));
 }
 
 
@@ -908,7 +918,7 @@ function dailyReportTexts(st, day) {
     .sort((a, b) => (a.seq || 0) - (b.seq || 0) || a.t - b.t);
   const head = "🌙 Bilanț de sfârșit de zi — " + day + " (exercițiu pe hârtie)";
   if (!entries.length) {
-    return [head + "\n\nAzi nicio alarmă. Sistemul a rulat, porțile n-au fost trecute de nicio selecție."];
+    return [frameReport(head + "\n\nAzi nicio alarmă. Sistemul a rulat, porțile n-au fost trecute de nicio selecție.")];
   }
   const lines = [head, ""];
   entries.forEach((e, i) => {
@@ -936,8 +946,9 @@ function dailyReportTexts(st, day) {
     else cur = cur ? cur + "\n" + line : line;
   }
   if (cur) chunks.push(cur);
-  if (chunks.length > 1) chunks.forEach((c, i) => { chunks[i] = c + "\n(partea " + (i + 1) + "/" + chunks.length + ")"; });
-  return chunks;
+  // fiecare bucata primeste rama de bilant (linia dubla), nota de parte inauntru
+  return chunks.map((c, i) => frameReport(c +
+    (chunks.length > 1 ? "\n(partea " + (i + 1) + "/" + chunks.length + ")" : "")));
 }
 async function maybeSendDaily(env, st, nowMs, summary) {
   const due = dailyDue(st, nowMs);
@@ -1202,7 +1213,8 @@ export default {
       " · castigate " + sum.wins + " · ROI flat " + sum.roi.toFixed(1) + "% (exercitiu pe hartie)</p>" +
       ((st.errors || []).length ? "<p>Erori recente:<br>" + st.errors.map(esc).join("<br>") + "</p>" : "") +
       "<p>Program: scanare la fiecare minut, 09:00–23:30 ora Romaniei (fotbal+baschet fiecare minut, tenis la 2 min, cricket la 3 min).<br>" +
-      "Alerta doar la cota reala ≥ " + String(MIN_ODDS).replace(".", ",") + " si sansa estimata ≥ " + Math.round(MIN_PROB * 100) + "%.<br>" +
+      "Alerta doar la cota ≥ " + String(MIN_ODDS).replace(".", ",") + " si sansa estimata ≥ " + Math.round(MIN_PROB * 100) +
+      "%. Cota afisata e cea mai buna cota reala gasita in sursa pentru aceeasi piata/linie.<br>" +
       "Viteza: maxim " + MAX_DETAILS_PER_RUN + " detalii cu cote, " + MAX_NEW_BASES_PER_RUN + " baze noi si " + MAX_NOTIF_PER_RUN + " notificari per rulare (plafon " + MAX_REQ_PER_RUN + " cereri SportScore/rulare).<br>" +
       "Bilant: dupa fiecare 10 alarme notificate, lista cu bife ✓/✗ pe Telegram (ultimul bloc raportat: " + ((st.lastBlockReported || 0) * BLOCK_SIZE) + " alarme).<br>" +
       "Bilant de sfarsit de zi: la 23:31, lista cu toate alarmele zilei si bifele ✓/✗/⏳ (ultimul trimis: " + esc(st.lastEodReportDate || "niciunul inca") + ").<br>" +
