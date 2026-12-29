@@ -586,9 +586,24 @@ function cricketCandidates(m, base, st) {
 }
 
 // ---------- asamblare candidati cu cote reale + porti ----------
+// Filtru Superbet (verificat live pe superbet.ro, 29.12.2026, meciuri obscure:
+// Irak 1st Division, Algeria feminin/U20, India Delhi): la fotbal NU exista
+// handicap asiatic cu linii alese — o singura linie de handicap, mereu pe .5
+// (ex. -0,5/+0,5, -2,5/+2,5), iar singurul 0 e DNB. Liniile cu sfert
+// (.25/.75) si intregile nenule (+/-1, +/-2) din SportScore nu sunt pariabile
+// pe Superbet la meciuri obscure, deci nu se notifica. Totalul de goluri
+// asiatic cu sferturi (1,75/2/2,25) exista pe Superbet — ramane neatins, la
+// fel cornerele, GG, rezultatul si celelalte sporturi.
+function superbetLineOk(sport, type, line) {
+  if (sport !== "football" || type !== "ah") return true;
+  if (line === 0) return true;                       // 0 = DNB pe Superbet
+  const twice = Math.round(line * 2);
+  return Math.abs(line * 2 - twice) < 1e-9 && Math.abs(twice % 2) === 1; // doar fractie .5 exacta
+}
 function labelFor(m, type, side, line, st) {
   const team = side === "home" ? m.home : m.away;
   if (type === "ah") {
+    if (m.sport === "football" && line === 0) return "DNB (fara egal) " + team;
     const l = side === "home" ? line : -line;
     const unit = m.sport === "basketball" ? " puncte" : m.sport === "tennis" ? (Math.abs(line) <= 1.5 ? " seturi" : " game-uri") : "";
     return "Handicap " + team + " " + (l > 0 ? "+" : "") + String(l).replace(".", ",") + unit;
@@ -617,6 +632,9 @@ function attachOdds(m, cands, markets, st) {
   const seenLine = new Set();
   for (const mk of markets) {
     if (!["ah", "ou", "corners"].includes(mk.type)) continue;
+    // filtru Superbet inainte de alegerea selectiei: o linie de handicap
+    // nepariabila nu blocheaza alta piata valabila pe acelasi meci
+    if (!superbetLineOk(m.sport, mk.type, mk.line)) continue;
     const probFn = mk.type === "ah" ? cands.ahProb : mk.type === "corners" ? cands.cornersProb : cands.ouProb;
     if (!probFn) continue;
     const implied = devig(mk.sides);
@@ -1029,7 +1047,8 @@ export default {
       ((st.errors || []).length ? "<p>Erori recente:<br>" + st.errors.map(esc).join("<br>") + "</p>" : "") +
       "<p>Program: scanare la fiecare minut, 09:00–23:30 ora Romaniei (fotbal+baschet fiecare minut, tenis la 2 min, cricket la 3 min).<br>" +
       "Alerta doar la cota reala ≥ " + String(MIN_ODDS).replace(".", ",") + " si sansa estimata ≥ " + Math.round(MIN_PROB * 100) + "%.<br>" +
-      "Viteza: maxim " + MAX_DETAILS_PER_RUN + " detalii cu cote, " + MAX_NEW_BASES_PER_RUN + " baze noi si " + MAX_NOTIF_PER_RUN + " notificari per rulare (plafon " + MAX_REQ_PER_RUN + " cereri SportScore/rulare).</p>" +
+      "Viteza: maxim " + MAX_DETAILS_PER_RUN + " detalii cu cote, " + MAX_NEW_BASES_PER_RUN + " baze noi si " + MAX_NOTIF_PER_RUN + " notificari per rulare (plafon " + MAX_REQ_PER_RUN + " cereri SportScore/rulare).<br>" +
+      "Filtru Superbet (verificat live 29.12.2026): handicap fotbal doar pe linii ,5 sau 0 (DNB) — liniile cu sfert (,25/,75) si intregi nu exista pe Superbet la meciuri obscure; total goluri asiatic cu sferturi ramane.</p>" +
       "<p>Test Telegram: deschide adresa asta cu <b>/test</b> la final. Jurnal brut: <b>/log</b>.</p>" +
       "<p><a href='https://sportscore.com'>Powered by SportScore</a></p>" +
       "</body></html>";
@@ -1041,5 +1060,5 @@ export default {
 export { MAX_DETAILS_PER_RUN, MAX_NEW_BASES_PER_RUN, MAX_REQ_PER_RUN, MAX_NOTIF_PER_RUN, SPORTSCORE_DAY_BRAKE, runOnce, poissonPmf, normCdf, parseMarkets, devig, hkToDec, buildBase,
   footballState, footballMature, basketballState, basketballMature, tennisState, tennisMature,
   cricketState, cricketMature, footballCandidates, basketballCandidates, tennisCandidates,
-  cricketCandidates, attachOdds, passesGates, pickPrincipal, alertText, settleEntry,
+  cricketCandidates, attachOdds, passesGates, pickPrincipal, superbetLineOk, alertText, settleEntry,
   settleLine, summarize, reportText, inWindow, gameWinProb, oversToBalls };
