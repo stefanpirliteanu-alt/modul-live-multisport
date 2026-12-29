@@ -21,11 +21,12 @@ const MIN_PROB = 0.70;          // poarta: sansa estimata minima (amestec model+
 const MODEL_WEIGHT = 0.45;      // amestec model/piata pentru sansa afisata
 const ANTI_TRAP_PP = 0.18;      // nu notifica daca piata e cu >18pp sub sansa noastra (cota veche/gresita)
 const FRESH_MIN = 6;            // garda de prospetime: selectie mai veche de 6 min expira fara mesaj
-const MAX_DETAILS_PER_RUN = 6;  // plafon detalii/cote per rulare (CPU + SportScore)
-const MAX_NEW_BASES_PER_RUN = 3;// plafon baze pre-meci noi per rulare (istoric echipe = 2 cereri fiecare)
-const MAX_REQ_PER_RUN = 16;     // plafon dur cereri SportScore per rulare
+const MAX_DETAILS_PER_RUN = 12; // plafon detalii/cote per rulare (ridicat 6->12 pentru viteza: alarmele intarziau la coada)
+const MAX_NEW_BASES_PER_RUN = 6;// plafon baze pre-meci noi per rulare (ridicat 3->6; istoric echipe = 2 cereri fiecare)
+const MAX_REQ_PER_RUN = 28;     // plafon dur cereri SportScore per rulare (ridicat 16->28; frana zilnica 8.500 ramane)
 const SPORTSCORE_DAY_BRAKE = 8500; // frana: peste atat trecem la scanare la 3 minute + anunt o data/zi
 const MAX_NOTIF_PER_MATCH = 2;  // maxim 2 notificari per meci, a doua dupa >=20 min, alt tip de piata
+const MAX_NOTIF_PER_RUN = 8;    // plafon notificari per rulare (ridicat 4->8, sa nu stea alarmele la coada)
 const LOG_MAX = 300;
 const TZ = "Europe/Bucharest";
 const SPORT_ICON = { football: "⚽", basketball: "🏀", tennis: "🎾", cricket: "🏏" };
@@ -906,7 +907,7 @@ async function runOnce(env, nowMs, opts) {
 
   candidatesForDetail.sort((a, b) => b.plausibility - a.plausibility);
   for (const item of candidatesForDetail) {
-    if (detailsUsed >= MAX_DETAILS_PER_RUN || notifSent >= 4 || reqCount >= MAX_REQ_PER_RUN - 1) break;
+    if (detailsUsed >= MAX_DETAILS_PER_RUN || notifSent >= MAX_NOTIF_PER_RUN || reqCount >= MAX_REQ_PER_RUN - 1) break;
     const { sport, base, key } = item;
     let m = item.m;
     try {
@@ -953,10 +954,10 @@ async function runOnce(env, nowMs, opts) {
     }
   }
 
-  // decontare automata (max 3/rulare, doar meciuri probabil terminate)
+  // decontare automata (max 6/rulare, doar meciuri probabil terminate; dupa notificari, nu le intarzie)
   let settleChecks = 0;
   for (const entry of st.log) {
-    if (settleChecks >= 3 || reqCount >= MAX_REQ_PER_RUN - 1) break;
+    if (settleChecks >= 6 || reqCount >= MAX_REQ_PER_RUN - 1) break;
     if (entry.result || !entry.slug) continue;
     const ageMin = (nowMs - entry.t) / 60000;
     if (ageMin < (SETTLE_AFTER_MIN[entry.sport] || 120)) continue;
@@ -1027,7 +1028,8 @@ export default {
       " · castigate " + sum.wins + " · ROI flat " + sum.roi.toFixed(1) + "% (exercitiu pe hartie)</p>" +
       ((st.errors || []).length ? "<p>Erori recente:<br>" + st.errors.map(esc).join("<br>") + "</p>" : "") +
       "<p>Program: scanare la fiecare minut, 09:00–23:30 ora Romaniei (fotbal+baschet fiecare minut, tenis la 2 min, cricket la 3 min).<br>" +
-      "Alerta doar la cota reala ≥ " + String(MIN_ODDS).replace(".", ",") + " si sansa estimata ≥ " + Math.round(MIN_PROB * 100) + "%.</p>" +
+      "Alerta doar la cota reala ≥ " + String(MIN_ODDS).replace(".", ",") + " si sansa estimata ≥ " + Math.round(MIN_PROB * 100) + "%.<br>" +
+      "Viteza: maxim " + MAX_DETAILS_PER_RUN + " detalii cu cote, " + MAX_NEW_BASES_PER_RUN + " baze noi si " + MAX_NOTIF_PER_RUN + " notificari per rulare (plafon " + MAX_REQ_PER_RUN + " cereri SportScore/rulare).</p>" +
       "<p>Test Telegram: deschide adresa asta cu <b>/test</b> la final. Jurnal brut: <b>/log</b>.</p>" +
       "<p><a href='https://sportscore.com'>Powered by SportScore</a></p>" +
       "</body></html>";
@@ -1036,7 +1038,7 @@ export default {
 };
 
 // Exportat doar pentru testele locale (nu afecteaza rularea pe Cloudflare)
-export { runOnce, poissonPmf, normCdf, parseMarkets, devig, hkToDec, buildBase,
+export { MAX_DETAILS_PER_RUN, MAX_NEW_BASES_PER_RUN, MAX_REQ_PER_RUN, MAX_NOTIF_PER_RUN, SPORTSCORE_DAY_BRAKE, runOnce, poissonPmf, normCdf, parseMarkets, devig, hkToDec, buildBase,
   footballState, footballMature, basketballState, basketballMature, tennisState, tennisMature,
   cricketState, cricketMature, footballCandidates, basketballCandidates, tennisCandidates,
   cricketCandidates, attachOdds, passesGates, pickPrincipal, alertText, settleEntry,
