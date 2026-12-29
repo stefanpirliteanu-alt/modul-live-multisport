@@ -1,0 +1,16 @@
+# Modul Live Multisport — configurare Wrangler (optionala; merge si cu lipire manuala in dashboard)
+name = "modul-live-multisport"
+main = "worker.js"
+compatibility_date = "2026-12-01"
+
+[triggers]
+crons = ["* * * * *"] # fiecare minut; poarta 09:00-23:30 RO e in cod
+
+# Inlocuieste id-ul cu cel al namespace-ului KV creat de tine (Pasul 5 din ghid),
+# sau creeaza-l cu: wrangler kv namespace create modul-live-multisport-state
+[[kv_namespaces]]
+binding = "STATE"
+id = "INLOCUIESTE_CU_ID_UL_KV"
+
+# Secretele NU se pun aici. Se seteaza in dashboard (Variables and Secrets, tip Secret)
+# sau cu: wrangler secret put TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID
