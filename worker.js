@@ -23,6 +23,23 @@ const MODEL_WEIGHT = 0.45;      // amestec model/piata pentru sansa afisata
 const ANTI_TRAP_PP = 0.18;      // nu notifica daca piata e cu >18pp sub sansa noastra (cota veche/gresita)
 const MAX_DISAGREE_PP = 0.25;   // dezacord model-piata >25pp = probabil cota veche/gresita, respins
 const MAX_MODEL_PROB = 0.97;    // plafon probabilitate model: niciodata 99-100% in mesaj
+// Ajustari mici pe tip/sport (29.12.2026, date ziua 1: 28 decontate, fotbal
+// 13/14, baschet 9/14; esantion mic, de reverificat dupa ~100 decontari):
+// - totaluri puncte baschet: 3/6 castigate, 2 pierdute + 1 rambursata,
+//   proiectia de ritm greseste in ambele sensuri -> sansa minima 74%
+// - cornere fotbal: 1/2, singura cadere la fotbal, piata zgomotoasa -> 73%
+// - handicap baschet linie mare |linie|>12,5: favoritul franeaza la final,
+//   marja se topeste (Sydney -15,5 pierdut la diferenta 12) -> 74%
+const MIN_PROB_BASKET_OU = 0.74;
+const MIN_PROB_CORNERS = 0.73;
+const MIN_PROB_BASKET_AH_BIG = 0.74;
+const BASKET_AH_BIG_LINE = 12.5;
+function minProbFor(c) {
+  if (c.sport === "basketball" && c.type === "ou") return MIN_PROB_BASKET_OU;
+  if (c.type === "corners") return MIN_PROB_CORNERS;
+  if (c.sport === "basketball" && c.type === "ah" && Math.abs(c.line || 0) > BASKET_AH_BIG_LINE) return MIN_PROB_BASKET_AH_BIG;
+  return MIN_PROB;
+}
 const FRESH_MIN = 6;            // garda de prospetime: selectie mai veche de 6 min expira fara mesaj
 const MAX_DETAILS_PER_RUN = 12; // plafon detalii/cote per rulare (ridicat 6->12 pentru viteza: alarmele intarziau la coada)
 const MAX_NEW_BASES_PER_RUN = 6;// plafon baze pre-meci noi per rulare (ridicat 3->6; istoric echipe = 2 cereri fiecare)
@@ -692,7 +709,7 @@ function attachOdds(m, cands, markets, st) {
       if (mk.type !== c.type || !mk.sides[c.side]) continue;
       if (!best || mk.sides[c.side] > best.odds) best = { odds: mk.sides[c.side], company: mk.company, implied: devig(mk.sides)[c.side] };
     }
-    if (best) result.push({ ...c, ...best, modelProb: clamp(c.modelProb, 0.001, MAX_MODEL_PROB) });
+    if (best) result.push({ ...c, ...best, sport: m.sport, modelProb: clamp(c.modelProb, 0.001, MAX_MODEL_PROB) });
   }
   // piete cu linie (ah/ou/corners): probabilitate din model pe linia reala
   const seenLine = new Set();
@@ -708,6 +725,7 @@ function attachOdds(m, cands, markets, st) {
       if (alreadyDecided(m, st, { type: mk.type, side, line: mk.line })) continue;
       const dedupK = mk.type + "|" + side + "|" + mk.line;
       const cand = {
+        sport: m.sport,
         type: mk.type, side, line: mk.line,
         label: labelFor(m, mk.type, side, mk.line, st),
         modelProb: clamp(probFn(mk.line, side), 0.001, MAX_MODEL_PROB),
@@ -733,9 +751,10 @@ function passesGates(c) {
   if (Math.abs(c.modelProb - implied) > MAX_DISAGREE_PP) return false;
   const blended = MODEL_WEIGHT * c.modelProb + (1 - MODEL_WEIGHT) * implied;
   c.blended = blended;
-  if (blended < MIN_PROB) return false;                          // sansa estimata minima
+  const minProb = minProbFor(c);                                 // prag per tip/sport (vezi sus)
+  if (blended < minProb) return false;                           // sansa estimata minima
   if (implied < blended - ANTI_TRAP_PP) return false;           // anti-capcana: piata mult sub noi = cota veche/gresita
-  if (c.modelProb < MIN_PROB - 0.08) return false;               // modelul singur nu trebuie sa fie slab
+  if (c.modelProb < minProb - 0.08) return false;                // modelul singur nu trebuie sa fie slab
   return true;
 }
 function pickPrincipal(cands) {
@@ -1290,7 +1309,8 @@ export default {
       "Bilant: dupa fiecare 10 alarme notificate, lista cu bife ✓/✗ pe Telegram (ultimul bloc raportat: " + ((st.lastBlockReported || 0) * BLOCK_SIZE) + " alarme).<br>" +
       "Bilant de sfarsit de zi: la 23:31, lista cu toate alarmele zilei si bifele ✓/✗/⏳ (ultimul trimis: " + esc(st.lastEodReportDate || "niciunul inca") + ").<br>" +
       "Fotbal fara handicap (scos la cererea utilizatorului, 29.12.2026), dar DNB ramane: liniile de handicap fotbal nenule nu se notifica, linia 0 (DNB, fara egal) da; handicapul ramane la baschet (puncte) si tenis (game-uri/seturi). Total goluri asiatic cu sferturi ramane.<br>" +
-      "Selectiile deja decise matematic (ex. Peste 1,5 goluri la 2-0) nu se notifica; dezacord model-piata peste 25pp = cota probabil veche, respins; modelul e plafonat la 97%.</p>" +
+      "Selectiile deja decise matematic (ex. Peste 1,5 goluri la 2-0) nu se notifica; dezacord model-piata peste 25pp = cota probabil veche, respins; modelul e plafonat la 97%.<br>" +
+      "Ajustari 29.12.2026 (ziua 1: 28 decontate, fotbal 13/14, baschet 9/14; esantion mic, reverificat dupa ~100 decontari): sansa minima 74% la totaluri puncte baschet si handicap baschet linie mare (|linie|&gt;12,5), 73% la cornere fotbal; restul 70%.</p>" +
       "<p>Test Telegram: deschide adresa asta cu <b>/test</b> la final. Jurnal brut: <b>/log</b>.</p>" +
       "<p><a href='https://sportscore.com'>Powered by SportScore</a></p>" +
       "</body></html>";
@@ -1302,6 +1322,6 @@ export default {
 export { MAX_DETAILS_PER_RUN, MAX_NEW_BASES_PER_RUN, MAX_REQ_PER_RUN, MAX_NOTIF_PER_RUN, SPORTSCORE_DAY_BRAKE, runOnce, poissonPmf, normCdf, parseMarkets, devig, hkToDec, buildBase,
   footballState, footballMature, basketballState, basketballMature, tennisState, tennisMature,
   cricketState, cricketMature, footballCandidates, basketballCandidates, tennisCandidates,
-  cricketCandidates, attachOdds, passesGates, pickPrincipal, superbetLineOk, alreadyDecided, alertText, settleEntry,
+  cricketCandidates, attachOdds, passesGates, minProbFor, pickPrincipal, superbetLineOk, alreadyDecided, alertText, settleEntry,
   settleLine, summarize, reportText, ensureSeq, blockDue, blockReportText, BLOCK_SIZE, inWindow, gameWinProb, oversToBalls,
   dailyDue, dailyReportTexts, prevDay, entryDayRO };
