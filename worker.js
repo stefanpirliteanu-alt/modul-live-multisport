@@ -8,7 +8,8 @@
 // in KV) cu desfasurarea live si, cand o selectie principala per meci trece
 // portile (cota reala >= 1,30 si sansa estimata >= 70%), trimite alerta pe
 // Telegram (grup separat). Exercitiu pe hartie: jurnal + decontare automata +
-// raport zilnic dimineata. Fara promisiuni de profit.
+// raport zilnic dimineata + bilant cu bife dupa fiecare 10 alarme + bilant
+// de sfarsit de zi cu toate alarmele zilei (23:31 RO). Fara promisiuni de profit.
 //
 // Secrete necesare (Settings -> Variables and Secrets, tip Secret):
 //   TELEGRAM_BOT_TOKEN  tokenul botului NOU (separat de Dropping Odds)
@@ -28,6 +29,8 @@ const SPORTSCORE_DAY_BRAKE = 8500; // frana: peste atat trecem la scanare la 3 m
 const MAX_NOTIF_PER_MATCH = 2;  // maxim 2 notificari per meci, a doua dupa >=20 min, alt tip de piata
 const MAX_NOTIF_PER_RUN = 8;    // plafon notificari per rulare (ridicat 4->8, sa nu stea alarmele la coada)
 const LOG_MAX = 300;
+const BLOCK_SIZE = 10;          // bilant Telegram dupa fiecare 10 alarme notificate
+const BLOCK_WAIT_MS = 6 * 3600 * 1000; // bloc trimis si cu ⏳ daca o alarma ramane nedecontata >6h
 const TZ = "Europe/Bucharest";
 const SPORT_ICON = { football: "⚽", basketball: "🏀", tennis: "🎾", cricket: "🏏" };
 const SPORT_RO = { football: "Fotbal", basketball: "Baschet", tennis: "Tenis", cricket: "Cricket" };
@@ -824,6 +827,133 @@ function reportText(log, dayRO) {
   return lines.join("\n");
 }
 
+// ---------- bilant la fiecare 10 alarme ----------
+function ensureSeq(st) {
+  st.log = st.log || [];
+  if (!Number.isFinite(st.totalNotified)) st.totalNotified = st.log.length;
+  if (!Number.isFinite(st.lastBlockReported)) st.lastBlockReported = 0;
+  st.log.forEach((e, i) => { if (!Number.isFinite(e.seq)) e.seq = st.totalNotified - st.log.length + i + 1; });
+  return st;
+}
+function blockDue(st, nowMs) {
+  ensureSeq(st);
+  const block = st.lastBlockReported + 1;
+  const start = (block - 1) * BLOCK_SIZE + 1, end = block * BLOCK_SIZE;
+  if (st.totalNotified < end) return null;
+  const entries = st.log.filter((e) => e.seq >= start && e.seq <= end).sort((a, b) => a.seq - b.seq);
+  if (entries.length < BLOCK_SIZE) return { block, start, end, entries, skip: true }; // iesite din jurnal (LOG_MAX): nu mai pot fi reconstruite
+  const pending = entries.filter((e) => !e.result);
+  if (pending.length && !pending.some((e) => nowMs - e.t > BLOCK_WAIT_MS)) return null; // asteptam decontarea
+  return { block, start, end, entries, skip: false };
+}
+function blockMark(e) {
+  if (!e.result) return "⏳";
+  if (e.result === "win" || e.result === "half-win") return "✓";
+  if (e.result === "loss" || e.result === "half-loss") return "✗";
+  return "➖"; // push / void
+}
+function blockReportText(st, due) {
+  const fmt = (x, d) => x.toFixed(d).replace(".", ",");
+  const lines = ["📋 Bilanț alarme " + due.start + "–" + due.end + " (exercițiu pe hârtie)", ""];
+  for (const e of due.entries) {
+    lines.push(blockMark(e) + " " + e.seq + ". " + (SPORT_ICON[e.sport] || "") + " " + e.home + " – " + e.away +
+      (e.finalScore ? " (" + e.finalScore + ")" : ""));
+    lines.push("    " + e.label + " @" + fmt(e.odds, 2) +
+      (e.result === "half-win" ? " · jumătate câștigată" : e.result === "half-loss" ? " · jumătate pierdută" :
+       e.result === "push" ? " · rambursat" : e.result === "void" ? " · anulat" : !e.result ? " · încă nedecontată" : ""));
+  }
+  const b = summarize(due.entries);
+  const pending = due.entries.filter((e) => !e.result).length;
+  lines.push("", "Blocul " + due.start + "–" + due.end + ": " + b.wins + "/" + BLOCK_SIZE + " câștigate" +
+    (pending ? " (" + pending + " în așteptare)" : "") + ", profit flat " + fmt(b.profit, 2) +
+    " u, ROI " + fmt(b.roi, 1) + "%");
+  const cum = summarize(st.log.filter((e) => e.seq <= due.end));
+  lines.push("Cumulat (1–" + due.end + "): " + cum.wins + "/" + cum.n + " câștigate, profit flat " +
+    fmt(cum.profit, 2) + " u, ROI " + fmt(cum.roi, 1) + "%");
+  lines.push("Eșantion mic = fără concluzii, doar măsurare. Fără promisiune de profit.");
+  return lines.join("\n");
+}
+
+
+// ---------- bilant de sfarsit de zi (toate alarmele zilei) ----------
+// Pleaca o singura data pe zi, la prima rulare de dupa 23:30 RO (cronul e la
+// minut, deci 23:31; scanarea ramane 09:00-23:30). Daca rularea de noapte e
+// ratata (Worker oprit/deploy), pleaca la prima rulare din ziua urmatoare,
+// inaintea raportului de dimineata, etichetat cu data zilei incheiate.
+// Raportul de dimineata ramane separat (agregat cumulat, fara lista), deci
+// nu e dublura: seara = lista zilei cu bife, dimineata = totaluri.
+function prevDay(day) {
+  const d = new Date(day + "T12:00:00Z");
+  d.setUTCDate(d.getUTCDate() - 1);
+  return d.toISOString().slice(0, 10);
+}
+function entryDayRO(e) { return e.dayRO || roParts(new Date(e.t)).day; }
+function dailyDue(st, nowMs) {
+  const { day, hour, minute } = roParts(new Date(nowMs));
+  const t = hour * 60 + minute;
+  const last = st.lastEodReportDate || null;
+  if (t > 23 * 60 + 30) { // dupa program: bilantul zilei de azi, chiar si fara alarme
+    return last === day ? null : { day };
+  }
+  // inainte de 23:30: doar recuperarea zilei de ieri, daca bilantul ei n-a plecat
+  const yesterday = prevDay(day);
+  if (last && last >= yesterday) return null;
+  const wasRunning = last || (st.status && st.status.day === yesterday) ||
+    (st.log || []).some((e) => entryDayRO(e) === yesterday);
+  return wasRunning ? { day: yesterday } : null; // prima instalare: nu inventam ziua de ieri
+}
+function dailyReportTexts(st, day) {
+  const fmt = (x, d) => x.toFixed(d).replace(".", ",");
+  const entries = (st.log || []).filter((e) => entryDayRO(e) === day)
+    .sort((a, b) => (a.seq || 0) - (b.seq || 0) || a.t - b.t);
+  const head = "🌙 Bilanț de sfârșit de zi — " + day + " (exercițiu pe hârtie)";
+  if (!entries.length) {
+    return [head + "\n\nAzi nicio alarmă. Sistemul a rulat, porțile n-au fost trecute de nicio selecție."];
+  }
+  const lines = [head, ""];
+  entries.forEach((e, i) => {
+    lines.push(blockMark(e) + " " + (i + 1) + ". (#" + e.seq + ") " + (SPORT_ICON[e.sport] || "") +
+      " " + e.home + " – " + e.away + (e.finalScore ? " (" + e.finalScore + ")" : ""));
+    lines.push("    " + e.label + " @" + fmt(e.odds, 2) +
+      (e.result === "half-win" ? " · jumătate câștigată" : e.result === "half-loss" ? " · jumătate pierdută" :
+       e.result === "push" ? " · rambursat" : e.result === "void" ? " · anulat" : !e.result ? " · încă nedecontată" : ""));
+  });
+  const d = summarize(entries);
+  const pending = entries.filter((e) => !e.result).length;
+  lines.push("", "Ziua " + day + ": " + d.wins + "/" + entries.length + " câștigate" +
+    (pending ? " (" + pending + " în așteptare ⏳, bifele finale vin în bilanțul de bloc/dimineață)" : "") +
+    ", profit flat " + fmt(d.profit, 2) + " u, ROI " + fmt(d.roi, 1) + "%" +
+    (pending ? " (pe cele " + d.n + " decontate)" : ""));
+  const cum = summarize(st.log || []);
+  lines.push("Cumulat general: " + cum.wins + "/" + cum.n + " câștigate, profit flat " +
+    fmt(cum.profit, 2) + " u, ROI " + fmt(cum.roi, 1) + "%");
+  lines.push("Eșantion mic = fără concluzii, doar măsurare. Fără promisiune de profit.");
+  // Telegram taie mesajele peste 4096 caractere: impartim lista in bucati
+  const chunks = [];
+  let cur = "";
+  for (const line of lines) {
+    if (cur && cur.length + line.length + 1 > 3800) { chunks.push(cur); cur = line; }
+    else cur = cur ? cur + "\n" + line : line;
+  }
+  if (cur) chunks.push(cur);
+  if (chunks.length > 1) chunks.forEach((c, i) => { chunks[i] = c + "\n(partea " + (i + 1) + "/" + chunks.length + ")"; });
+  return chunks;
+}
+async function maybeSendDaily(env, st, nowMs, summary) {
+  const due = dailyDue(st, nowMs);
+  if (!due) return false;
+  for (const text of dailyReportTexts(st, due.day)) {
+    const ok = await sendTelegram(env, text);
+    if (!ok) { // marcare doar dupa confirmarea Telegram; esec = reincercare rularea urmatoare
+      summary.errors.push("Telegram a esuat la bilantul de sfarsit de zi " + due.day + " (reincercam)");
+      return false;
+    }
+  }
+  st.lastEodReportDate = due.day;
+  summary.dailyReport = due.day;
+  return true;
+}
+
 // ---------- rularea principala (la fiecare minut) ----------
 const STATE_FN = { football: footballState, basketball: basketballState, tennis: tennisState, cricket: cricketState };
 const MATURE_FN = { football: footballMature, basketball: basketballMature, tennis: tennisMature, cricket: cricketMature };
@@ -837,13 +967,16 @@ async function runOnce(env, nowMs, opts) {
   const { day, hour } = roParts(now);
   const st = await loadState(env);
   st.log = st.log || []; st.notified = st.notified || {}; st.counter = st.counter || {};
-  st.status = st.status || {}; st.errors = st.errors || [];
+  st.status = st.status || {}; st.errors = st.errors || []; ensureSeq(st);
   const summary = { at: now.toISOString(), sports: {}, notified: 0, settled: 0, errors: [] };
   let dirty = false;
 
   if (!opts.force && !inWindow(now)) {
-    summary.last = "pauza (" + fmtTimeRO(nowMs) + " RO, in afara 09:00-23:30), nicio cerere consumata";
-    return summary; // fara scriere KV noaptea
+    // noaptea nu scanam, dar la 23:31 pleaca bilantul de sfarsit de zi (o data/zi)
+    if (!opts.dryRun && await maybeSendDaily(env, st, nowMs, summary)) await saveState(env, st);
+    summary.last = "pauza (" + fmtTimeRO(nowMs) + " RO, in afara 09:00-23:30), nicio cerere consumata" +
+      (summary.dailyReport ? "; bilant de sfarsit de zi trimis (" + summary.dailyReport + ")" : "");
+    return summary; // fara scriere KV noaptea, in afara bilantului
   }
   if (st.counter.day !== day) { st.counter = { day, used: 0, flushed: 0, warnedDay: null }; dirty = true; }
   const epochMin = Math.floor(nowMs / 60000);
@@ -958,14 +1091,20 @@ async function runOnce(env, nowMs, opts) {
       }
       if (!ok) { summary.errors.push("Telegram a esuat la " + m.home + " – " + m.away + " (reincercam minutul urmator cat e proaspata)"); continue; }
       st.notified[dedupKey] = { t: nowMs };
+      st.totalNotified++;
       st.log.push({
+        seq: st.totalNotified,
         t: nowMs, dayRO: day, sport, home: m.home, away: m.away, competition: m.competition,
         slug: m.slug, type: pick.type, side: pick.side, line: pick.line ?? null,
         label: pick.label, odds: pick.odds, company: pick.company,
         prob: Math.round(pick.blended * 1000) / 1000, modelProb: Math.round(pick.modelProb * 1000) / 1000,
         settle: pick.settle, result: null, profit: null,
       });
-      if (st.log.length > LOG_MAX) st.log = st.log.slice(-LOG_MAX);
+      if (st.log.length > LOG_MAX) { // taiem doar din blocurile deja raportate, ca bilantul sa nu piarda alarme
+        const reportedUpTo = st.lastBlockReported * BLOCK_SIZE;
+        let excess = st.log.length - LOG_MAX;
+        st.log = st.log.filter((e) => excess <= 0 || e.seq > reportedUpTo || (excess--, false));
+      }
       notifSent++; summary.notified++; dirty = true;
     } catch (e) {
       summary.errors.push(sport + " detaliu: " + e.message);
@@ -984,9 +1123,26 @@ async function runOnce(env, nowMs, opts) {
       const det = await fetchDetail(entry.sport, entry.slug);
       settleChecks++;
       const r = settleEntry(entry, det);
-      if (r) { entry.result = r.result; entry.profit = Math.round(r.profit * 1000) / 1000; summary.settled++; dirty = true; }
+      if (r) { entry.result = r.result; entry.profit = Math.round(r.profit * 1000) / 1000;
+        if (det.home_score != null && det.away_score != null) entry.finalScore = det.home_score + "-" + det.away_score;
+        summary.settled++; dirty = true; }
     } catch (e) { summary.errors.push("decontare: " + e.message); }
   }
+
+  // bilant dupa fiecare 10 alarme: un singur mesaj per bloc, marcat raportat doar dupa confirmarea Telegram
+  if (!opts.dryRun) {
+    let due;
+    while ((due = blockDue(st, nowMs))) {
+      if (due.skip) { st.lastBlockReported = due.block; dirty = true; continue; }
+      const ok = await sendTelegram(env, blockReportText(st, due));
+      if (!ok) { summary.errors.push("Telegram a esuat la bilantul " + due.start + "-" + due.end + " (reincercam rularea urmatoare)"); break; }
+      st.lastBlockReported = due.block; dirty = true;
+      summary.blockReport = due.start + "-" + due.end;
+    }
+  }
+
+  // bilant de sfarsit de zi ratat noaptea: pleaca acum, inaintea raportului de dimineata
+  if (!opts.dryRun && await maybeSendDaily(env, st, nowMs, summary)) dirty = true;
 
   // raport zilnic dimineata (~09:00, o data pe zi)
   if (hour >= 9 && st.reportDay !== day && st.log.length > 0 && !opts.dryRun) {
@@ -1048,6 +1204,8 @@ export default {
       "<p>Program: scanare la fiecare minut, 09:00–23:30 ora Romaniei (fotbal+baschet fiecare minut, tenis la 2 min, cricket la 3 min).<br>" +
       "Alerta doar la cota reala ≥ " + String(MIN_ODDS).replace(".", ",") + " si sansa estimata ≥ " + Math.round(MIN_PROB * 100) + "%.<br>" +
       "Viteza: maxim " + MAX_DETAILS_PER_RUN + " detalii cu cote, " + MAX_NEW_BASES_PER_RUN + " baze noi si " + MAX_NOTIF_PER_RUN + " notificari per rulare (plafon " + MAX_REQ_PER_RUN + " cereri SportScore/rulare).<br>" +
+      "Bilant: dupa fiecare 10 alarme notificate, lista cu bife ✓/✗ pe Telegram (ultimul bloc raportat: " + ((st.lastBlockReported || 0) * BLOCK_SIZE) + " alarme).<br>" +
+      "Bilant de sfarsit de zi: la 23:31, lista cu toate alarmele zilei si bifele ✓/✗/⏳ (ultimul trimis: " + esc(st.lastEodReportDate || "niciunul inca") + ").<br>" +
       "Filtru Superbet (verificat live 29.12.2026): handicap fotbal doar pe linii ,5 sau 0 (DNB) — liniile cu sfert (,25/,75) si intregi nu exista pe Superbet la meciuri obscure; total goluri asiatic cu sferturi ramane.</p>" +
       "<p>Test Telegram: deschide adresa asta cu <b>/test</b> la final. Jurnal brut: <b>/log</b>.</p>" +
       "<p><a href='https://sportscore.com'>Powered by SportScore</a></p>" +
@@ -1061,4 +1219,5 @@ export { MAX_DETAILS_PER_RUN, MAX_NEW_BASES_PER_RUN, MAX_REQ_PER_RUN, MAX_NOTIF_
   footballState, footballMature, basketballState, basketballMature, tennisState, tennisMature,
   cricketState, cricketMature, footballCandidates, basketballCandidates, tennisCandidates,
   cricketCandidates, attachOdds, passesGates, pickPrincipal, superbetLineOk, alertText, settleEntry,
-  settleLine, summarize, reportText, inWindow, gameWinProb, oversToBalls };
+  settleLine, summarize, reportText, ensureSeq, blockDue, blockReportText, BLOCK_SIZE, inWindow, gameWinProb, oversToBalls,
+  dailyDue, dailyReportTexts, prevDay, entryDayRO };
