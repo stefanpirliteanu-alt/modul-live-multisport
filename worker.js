@@ -672,17 +672,18 @@ function alertText(m, c, st, nowMs) {
 }
 
 // ---------- Telegram ----------
+let lastTelegramError = "";
 async function sendTelegram(env, text) {
-  if (!env.TELEGRAM_BOT_TOKEN || !env.TELEGRAM_CHAT_ID) return false;
+  if (!env.TELEGRAM_BOT_TOKEN || !env.TELEGRAM_CHAT_ID) { lastTelegramError = "secrete lipsa"; return false; }
   try {
-    const r = await fetch("https://api.telegram.org/bot" + env.TELEGRAM_BOT_TOKEN + "/sendMessage", {
+    const r = await fetch("https://api.telegram.org/bot" + String(env.TELEGRAM_BOT_TOKEN).trim() + "/sendMessage", {
       method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ chat_id: env.TELEGRAM_CHAT_ID, text, disable_web_page_preview: true }),
+      body: JSON.stringify({ chat_id: String(env.TELEGRAM_CHAT_ID).trim(), text, disable_web_page_preview: true }),
     });
-    if (!r.ok) return false;
     const d = await r.json().catch(() => null);
+    if (!(d && d.ok)) lastTelegramError = "Telegram " + r.status + ": " + ((d && d.description) || "raspuns necunoscut");
     return !!(d && d.ok);
-  } catch (e) { return false; }
+  } catch (e) { lastTelegramError = "eroare retea: " + e.message; return false; }
 }
 
 // ---------- stare KV (scrieri rare: doar la evenimente) ----------
@@ -1005,7 +1006,7 @@ export default {
         "✅ Modul Live Multisport: test reusit. Alertele live (exercitiu pe hartie) vor veni in grupul asta separat.");
       return new Response(ok
         ? "Mesaj de test trimis pe Telegram in grupul separat. Verifica grupul."
-        : "Trimiterea a esuat — verifica TELEGRAM_BOT_TOKEN (botul nou), TELEGRAM_CHAT_ID (grupul, cu minus) si ca botul e in grup.",
+        : "Trimiterea a esuat. Motiv Telegram: " + lastTelegramError + " — verifica TELEGRAM_BOT_TOKEN (botul nou), TELEGRAM_CHAT_ID si ca ai apasat Start in chatul cu botul.",
         { headers: { "Content-Type": "text/plain; charset=utf-8" } });
     }
     if (url.pathname === "/log") {
